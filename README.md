@@ -52,7 +52,7 @@ The optional embedded studio uses same-origin frames and a per-song, per-track s
 - **Launch (no Lemon Squeezy product configured yet):** everything is free, including full-song WAV, MIDI, stems ZIP and LRC exports ("Launch: full exports free until checkout opens"). Gating switches on by itself once `LEMON.storeId` + `LEMON.productId` are set.
 - **Free (once checkout is live):** play, record, score and comp the whole song; export any section, or any bar range up to 8 bars (WAV + MIDI); 6 takes per lane.
 - **TakeKit license: $24 once** (no subscription). Unlocks:
-  - 16-bar exports
+  - Full-song WAV and MIDI exports
   - the stems ZIP with every raw take
   - unlimited takes
 - **Why one-time:** everything runs in the browser, so there's no server, storage or AI cost per user to recover monthly. It's a focused tool you reach for at the end of a song, not every day. Producers on X push back hard on subscriptions for single-purpose plugins, and $24 sits under the "just buy it" threshold for a vocal utility.
@@ -66,11 +66,11 @@ The optional embedded studio uses same-origin frames and a per-song, per-track s
 1. Open https://takekit.vercel.app and press Play, or try the four demo takes in a separate session. Enable mic or Record asks for microphone access. Connect MIDI in Inputs.
 2. **iPhone:** flip the silent switch off, or use headphones. iOS mutes web audio in silent mode.
 3. Use headphones while recording so the band doesn't bleed into your takes.
-4. Audio and recording stop when you switch tabs or lock the phone. A pass you're in the middle of is dropped; full passes stay.
+4. Audio and recording stop when you switch tabs or lock the phone. Completed passes stay. An interrupted take can keep the bars already sung. Stop explicitly before switching apps to avoid losing a short fragment.
 
 ## Run locally
 - Static site: `npm run build`, then serve `dist/`.
-- There's no auth, no database and no env vars.
+- The standalone site stores local data in IndexedDB and localStorage. It needs no server database.
 
 ## Tests
 - `python3 qa/s9.py <url> out.json` runs the Playwright acceptance suite (AUDIO-ENGINE-RULES §9 plus product checks).

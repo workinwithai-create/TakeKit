@@ -100,19 +100,25 @@ async def main():
     # ---- c3 hidden tab 30 s while recording
     n_takes0=await pg.evaluate(f"()=>{F}.takes().length+{F}.midiTakes().length")
     await setv(pg,'loop',True)  # c3 records pass after pass: opt-in section loop
-    await pg.click('#rec'); await pg.wait_for_timeout(1500)
+    await pg.click('#rec')
+    await pg.wait_for_function("document.querySelector('#recInfo').textContent.includes('1 bar recorded')",timeout=15000)
+    was_recording=await pg.evaluate(f"()=>{F}.recording()")
     oth=await ctx.new_page(); await oth.goto('about:blank'); await oth.bring_to_front()
     n0=await pg.evaluate("()=>{Object.defineProperty(document,'visibilityState',{value:'hidden',configurable:true});document.dispatchEvent(new Event('visibilitychange'));return window.__schedLog.length}")
     await pg.wait_for_timeout(30000); await pg.bring_to_front()
     await pg.evaluate("()=>{Object.defineProperty(document,'visibilityState',{value:'visible',configurable:true});document.dispatchEvent(new Event('visibilitychange'))}"); await pg.wait_for_timeout(1500)
-    res['c3']={'hidden_s':30,'was_recording':True,'playing_on_return':await pg.evaluate(f"()=>{F}.playing()"),'recording_on_return':await pg.evaluate(f"()=>{F}.recording()"),'steps_scheduled_while_hidden_and_after':await pg.evaluate("()=>window.__schedLog.length")-n0,
+    res['c3']={'hidden_s':30,'was_recording':was_recording,'playing_on_return':await pg.evaluate(f"()=>{F}.playing()"),'recording_on_return':await pg.evaluate(f"()=>{F}.recording()"),'steps_scheduled_while_hidden_and_after':await pg.evaluate("()=>window.__schedLog.length")-n0,
       'active_voices_after':await pg.evaluate(f"()=>{F}.active()"),'takes_added_by_partial_pass':await pg.evaluate(f"()=>{F}.takes().length+{F}.midiTakes().length")-n_takes0,'status':await pg.text_content('#status')}
-    res['c3']['pass']=not res['c3']['playing_on_return'] and not res['c3']['recording_on_return'] and res['c3']['steps_scheduled_while_hidden_and_after']==0 and res['c3']['active_voices_after']==0 and res['c3']['takes_added_by_partial_pass']==0; await oth.close()
+    recovered=await pg.evaluate(f"()=>{{const t={F}.takes().at(-1); return {{region:t.sung, audible:t.data.some(v=>Math.abs(v)>.001), name:t.name}}}}")
+    res['c3']['partial']=recovered
+    res['c3']['pass']=was_recording and recovered['region']==[0,1] and recovered['audible'] and not res['c3']['playing_on_return'] and not res['c3']['recording_on_return'] and res['c3']['steps_scheduled_while_hidden_and_after']==0 and res['c3']['active_voices_after']==0 and res['c3']['takes_added_by_partial_pass']==1; await oth.close()
     # ---- live recording: fake mic + mock MIDI keyboard, 4 bars at 180 BPM, two full passes -> audio takes + MIDI takes
     await pg.evaluate("()=>{const sel=document.getElementById('midiIn'); sel.value='in1'; sel.dispatchEvent(new Event('change'))}")
     await setv(pg,'bpm',180); await setv(pg,'bars',4); nv0=await pg.evaluate(f"()=>{F}.takes().length"); nm0=await pg.evaluate(f"()=>{F}.midiTakes().length")
     await pg.click('#rec'); await pg.evaluate("""()=>{ const I=window.__mockIn, sc=[57,60,64,67,69,72]; let i=0; window.__feed=setInterval(()=>{ const n=sc[i++%sc.length]; I.onmidimessage({data:new Uint8Array([0x90,n,60+(i%5)*12])}); setTimeout(()=>I.onmidimessage({data:new Uint8Array([0x80,n,0])}),150); },333); }""")
-    await pg.wait_for_timeout(11900); await pg.evaluate("()=>clearInterval(window.__feed)"); await pg.click('#play'); await pg.wait_for_timeout(500)
+    # Stop at the second completed pass. A longer sleep can start a third
+    # partial that legitimately contains fewer notes than a full pass.
+    await pg.wait_for_function(f"{F}.midiTakes().length >= {nm0+2}",timeout=25000); await pg.evaluate("()=>clearInterval(window.__feed)"); await pg.click('#play'); await pg.wait_for_timeout(500)
     rc=await pg.evaluate(f"""()=>{{const f={F}; return {{voice_takes:f.takes().slice({nv0}).map(t=>({{name:t.name,sr:t.sr,secs:+(t.data.length/t.sr).toFixed(3),bpm:t.bpm,bars:t.bars}})), midi_takes:f.midiTakes().slice({nm0}).map(t=>({{name:t.name,notes:t.notes.length,vels:[...new Set(t.notes.map(n=>Math.round(n.v*127)))].sort((a,b)=>a-b)}})), status:document.getElementById('status').textContent, latency_s:f.latencyS()}}}}""")
     rc['loop_s']=round(4*4*60/180,3); rc['pass']=len(rc['voice_takes'])>=1 and len(rc['midi_takes'])>=1 and all(abs(t['secs']-rc['loop_s'])<0.01 for t in rc['voice_takes']) and all(t['notes']>=10 for t in rc['midi_takes'])
     await pg.evaluate(f"()=>{F}.paintTakes()"); await pg.click('[data-open="studio"]'); await pg.click('#laneM'); await pg.screenshot(path=OD+'/shot-midi-lane.png',full_page=True); await pg.click('#laneV')
@@ -153,7 +159,11 @@ async def main():
       zb.extend(base64.b64decode(await pg.evaluate("i=>window.__qa.b64(window.__testZip.subarray(i,i+1048576))",start)))
     await pg.evaluate("delete window.__testZip")
     zb=bytes(zb); open(OD+'/'+z['name'],'wb').write(zb); zf=zipfile.ZipFile(io.BytesIO(zb)); names=zf.namelist(); fr={nn:load(zf.read(nn))[2] for nn in names if nn.endswith('.wav')}
-    res['stems']={'zip':z['name'],'files':names,'wav_frames':sorted(set(fr.values())),'pass':len(set(fr.values()))==1 and list(fr.values())[0]==exp and sum('raw-' in nn for nn in names)==4 and any('vocal-comp' in nn for nn in names) and any(nn.endswith('.mid') for nn in names)}
+    # The four imported passes and the recovered first bar must all be exported.
+    raw=[nn for nn in names if 'raw-' in nn]
+    recovered_files=[nn for nn in raw if 'raw-'+recovered['name'].lower().replace(' ','-')+'-' in nn]
+    recovered_audio=len(recovered_files)==1 and rms(load(zf.read(recovered_files[0]))[3])>1e-5
+    res['stems']={'recovered_audio':bool(recovered_audio),'zip':z['name'],'files':names,'wav_frames':sorted(set(fr.values())),'pass':len(set(fr.values()))==1 and list(fr.values())[0]==exp and len(raw)==5 and recovered_audio and all(any('raw-demo-p'+str(i)+'-' in nn for nn in raw) for i in range(1,5)) and any('vocal-comp' in nn for nn in names) and any(nn.endswith('.mid') for nn in names)}
     # ---- persistence (settings in localStorage, takes in IndexedDB)
     await pg.click('[data-open="song"]'); await pg.fill('#chords','Am C G F'); await pg.press('#chords','Tab'); await pg.fill('#bpm','92'); await pg.press('#bpm','Tab'); await pg.evaluate(f"()=>{F}.lock('voice',2,{F}.takes()[1].id)")
     before=await pg.evaluate(f"()=>JSON.stringify({F}.state)"); nt=await pg.evaluate(f"()=>{F}.takes().length")
@@ -198,8 +208,8 @@ async def main():
     # ---- c5 blocked sample host: names the missing instruments
     bc=await br.new_context(viewport={'width':1360,'height':1000}); bp=await bc.new_page(); berr=[]; bp.on('pageerror',lambda e:berr.append(str(e)))
     await bc.route(re.compile(r'.*(cdn\.jsdelivr\.net|raw\.githubusercontent\.com).*'),lambda r: r.abort())
-    await bp.goto(URL); await bp.click('#tapBtn'); await bp.wait_for_timeout(8000); ls=await bp.text_content('#load')
-    await bp.click('#play'); await bp.wait_for_timeout(1500); stt=await bp.text_content('#status')
+    await bp.goto(URL); await bp.click('#tapBtn'); await bp.wait_for_selector('#retry',timeout=45000); ls=await bp.text_content('#load')
+    await bp.click('#play'); await bp.wait_for_function("document.getElementById('status').textContent.includes('Piano')",timeout=45000); stt=await bp.text_content('#status')
     ex=await bp.evaluate(f"async()=>{{try{{await {F}.exportWavBytes(); return 'no error'}}catch(e){{return e.message}}}}"); await bp.screenshot(path=OD+'/shot-blocked.png')
     res['c5']['blocked_host']={'load':ls,'play_status':stt,'export_error':ex,'playing':await bp.evaluate(f"()=>{F}.playing()"),'errors':berr}
     res['c5']['pass']=res['c5']['sample_urls_pinned'] and 'Piano' in ls and 'bass' in ls.lower() and 'Missing instruments' in ex and 'Piano' in stt and not res['c5']['blocked_host']['playing']; await bc.close()

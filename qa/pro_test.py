@@ -19,7 +19,9 @@ def save24(fn,x,sr=48000):
   w=wave.open(fn,'wb'); w.setnchannels(x.shape[1]); w.setsampwidth(3); w.setframerate(sr); w.writeframes(b.tobytes()); w.close()
 async def wav(pg,o=None): r=await pg.evaluate("o=>window.__qa.wav(o)",o or {}); return load(base64.b64decode(r['b64']))
 async def boot(pg):
-  await pg.click('#tapBtn'); await pg.evaluate(HELP); await pg.wait_for_function(f"{F}.ready()",timeout=90000); await pg.evaluate(f"()=>{P}.ready")
+  await pg.click('#tapBtn'); await pg.evaluate(HELP); await pg.evaluate(f"()=>{P}.ready")
+  # Backing-only playback can be ready without any remote band samples.
+  await pg.wait_for_function(f"{P}.isBk() || {F}.ready()",timeout=90000)
 async def setv(pg,k,v): return await pg.evaluate(f"([k,v])=>{F}.setSetting(k,v)",[k,v])
 db=lambda a: round(float(20*np.log10(a+1e-12)),2)
 async def main():

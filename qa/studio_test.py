@@ -41,6 +41,18 @@ async def check(engine, url):
     await page.click('#context a')
     await page.wait_for_function("window.__takekit?.ready()")
     assert await page.evaluate('__takekit.takes().length===0 && __takekit.state.bars===64 && __takekit.state.mutes.bass')
+    # A trailing one-bar
+    # fragment after a full 7-bar import should be preserved separately.
+    await page.evaluate("""async()=>{
+      const f=__takekit;
+      f.setSetting('bars',7);
+      const input=await (await fetch('demo.wav')).arrayBuffer();
+      const view=new DataView(input);
+      const length=44+Math.round(8*240/92*48000)*2;
+      view.setUint32(4,length-8,true); view.setUint32(40,length-44,true);
+      await f.importFiles([new File([input.slice(0,length)],'fragment.wav')]);
+    }""")
+    assert await page.evaluate('__takekit.takes().length===2 && __takekit.takes()[1].sung[1]===1')
     assert not errors,errors
     print(engine.name,'PASS')
     await browser.close()

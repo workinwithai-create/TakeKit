@@ -9,7 +9,7 @@ nav{height:100%;gap:clamp(0px,1.2vw,21px)}
 button{background:#22262e;border:1px solid #343944;min-height:36px;padding:7px 14px;font-weight:550;transition:background .14s,border-color .14s}
 button:hover{border-color:#8e929c;background:#30343b}
 button:focus-visible,a:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
-button.gold,#play:not(.on),#wav{color:#1a1309;background:linear-gradient(#ffda95,#f7bc65);border:1px solid #ffd184;font-weight:700;gap:12px}
+button.gold,#play,#wav{color:#1a1309;background:linear-gradient(#ffda95,#f7bc65);border:1px solid #ffd184;font-weight:700;gap:12px}
 button.gold:hover,#play:hover,#wav:hover{filter:brightness(1.1)}
 nav button,#nameSong{background:none;border:none;border-radius:0}
 nav button{height:100%;padding:0 13px;color:var(--dim);font-size:14px;white-space:nowrap}
