@@ -23,7 +23,8 @@ async def run(p, tag, R):
   else: br=await p.chromium.launch(args=['--autoplay-policy=no-user-gesture-required']); ctx=await br.new_context(viewport={'width':1360,'height':1000},accept_downloads=True)
   pg=await ctx.new_page(); pg.__tag=tag; errs=[]; pg.on('pageerror',lambda e:errs.append(str(e)))
   await pg.goto(URL); await pg.evaluate("()=>{localStorage.clear(); indexedDB.deleteDatabase('takekit')}"); await pg.reload(); errs.clear()
-  await pg.click('#tapBtn'); await pg.wait_for_function(f"{F}.ready()",timeout=120000)
+  await pg.click('[data-open="export"]')
+  await pg.wait_for_function(f"{F}.ready()",timeout=120000)
   st=await pg.evaluate(f"()=>({{bars:{F}.state.bars,bpm:{F}.state.bpm,ios:!document.getElementById('ios').hidden,note:document.getElementById('expNote').textContent,wav:document.getElementById('wav').textContent,gated:{F}.gated()}})")
   bars,bpm=st['bars'],st['bpm']; exp=lambda b: round(b*4*60/bpm*48000)
   ok('default_song_not_gated',bars>=64 and not st['gated'] and 'free until checkout opens' in st['note'].lower() and 'unlock' not in st['wav'],**st)
@@ -34,10 +35,12 @@ async def run(p, tag, R):
   ok('midi_full_song',L==bars*4*tpb,file=n,ticks=L,expected=bars*4*tpb,tracks=len(m.tracks))
   n,b=await dl(pg,'#stems'); z=zipfile.ZipFile(io.BytesIO(b)); names=z.namelist(); wl=[frames(z.read(x))[0] for x in names if x.endswith('.wav')]
   ok('stems_zip_full_song',len(wl)>=3 and all(x==exp(bars) for x in wl) and any(x.endswith('.mid') for x in names) and z.testzip() is None,files=names,frames=sorted(set(wl)),expected=exp(bars))
+  await pg.click('[data-open="lyrics"]')
   await pg.fill('#lyrText','Hello from the top\nSecond line here\n\nThird line'); await pg.click('#lyrAuto')
   n,b=await dl(pg,'#lyrLrc'); t=b.decode(); lt=[l for l in t.splitlines() if l.startswith('[length:')]
   mm,ss=divmod(bars*4*60/bpm,60); ok('lrc',n.endswith('.lrc') and len(lt)==1 and t.count('Hello from the top')==1,file=n,length=lt,song_s=round(bars*4*60/bpm,2))
   # section export (Chorus = 3rd section) and a bar range, through the "What to export" picker
+  await pg.click('[data-open="export"]')
   R2=await pg.evaluate(f"()=>{F}.regions().map(r=>[r.name,r.b0,r.b1])"); s=R2[2]
   await pg.select_option('#expScope','sec:2'); n,b=await dl(pg,'#wav'); ok('section_wav',frames(b)[0]==exp(s[2])-exp(s[1]) and 'bars3' not in n,section=s,file=n,frames=frames(b)[0],expected=exp(s[2])-exp(s[1]))
   n,b=await dl(pg,'#mid'); m=mido.MidiFile(file=io.BytesIO(b)); L=max(sum(x.time for x in t) for t in m.tracks); ok('section_midi',L==(s[2]-s[1])*4*m.ticks_per_beat,file=n,ticks=L)
@@ -55,7 +58,9 @@ async def run(p, tag, R):
   n,b=await dl(pg,'#wav'); n2,b2=await dl(pg,'#stems'); z=zipfile.ZipFile(io.BytesIO(b2)); vn=[x for x in z.namelist() if 'vocal' in x or 'raw-' in x]
   ok('wav_and_stems_with_vocal_takes_chain_on',frames(b)[0]==1001739 and nt['n']>0 and nt['chain'] and len(vn)>=3 and all(frames(z.read(x))[0]==1001739 for x in vn) and rms(z.read([x for x in vn if 'chain' in x][0]))>1e-4,takes=nt,vocal_stems=vn)
   # uploaded 3-minute backing, whole track
+  await pg.click('[data-open="song"]')
   await pg.select_option('#src','backing'); await pg.set_input_files('#bkFile',backing3min()); await pg.wait_for_function("window.__pro && window.__pro.isBk()",timeout=60000); await pg.wait_for_timeout(500)
+  await pg.click('[data-open="export"]')
   bk=await pg.evaluate(f"()=>({{bars:{F}.state.bars,bpm:{F}.state.bpm,whole:{F}.state.bk.whole}})"); await pg.select_option('#expScope','song')
   if not await pg.is_checked('#bkInc'): await pg.check('#bkInc')
   n,b=await dl(pg,'#wav'); e3=round(bk['bars']*4*60/bk['bpm']*48000); r=rms(b)

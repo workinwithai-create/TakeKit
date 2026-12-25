@@ -3,7 +3,10 @@
 // pick/lock any bar. Exports a grid-locked 48 kHz / 24-bit WAV + multitrack MIDI (+ stems with every raw take).
 // Engine rules: audio-clock lookahead scheduler, live state read every step, OfflineAudioContext exports at the exact
 // bar length, samples pinned to a commit SHA (FluidR3) or bundled (CC0 drums), pitch shift <= ±2 semitones (hard cap ±4).
-const APP = "takekit", BRAND = "TakeKit";
+// Embedded sessions use a separate DB and settings per song and track.
+const roomKey = parent !== window && location.hash.startsWith("#studio=") ? location.hash.slice(8) : "";
+const demoRoom = !roomKey && new URLSearchParams(location.search).get("demo") === "1";
+const APP = roomKey ? "takekit-room-" + roomKey : demoRoom ? "takekit-demo" : "takekit", BRAND = "TakeKit";
 const SR = 48000, STEPS = 16, TAIL_S = 3, FAST_RELEASE = 0.01, MAX_SHIFT = 4;
 const LOOKAHEAD_MS = 25;      // how often the scheduler wakes
 const SCHEDULE_AHEAD = 0.12;  // seconds of audio scheduled in advance
@@ -90,12 +93,19 @@ const DEFAULT = { bpm: 92, keyRoot: 9, mode: "minor", chords: "Am F C G", bars: 
   weights: { pitch: 3, timing: 2, level: 2, presence: 2 }, switchPen: 12, xfadeMs: 20, seamMs: 80,
   gains: { drums: 0.8, bass: 0.9, keys: 0.8, pad: 0.6, play: 0.9 }, mutes: { drums: false, bass: false, keys: false, pad: false, play: false },
   voiceGain: 1, voiceMute: false, master: 0.9, liveGain: 0.9, liveInst: "piano", kbdOct: 4, recordKeys: false,
-  audioIn: "", audioOut: "", midiIn: "", midiOut: "", monitor: true, gate: { on: true, th: -50, atk: 2, hold: 60, rel: 120 }, trimDb: 0, latFixMs: 0,
+  audioIn: "", audioOut: "", midiIn: "", midiOut: "", monitor: false, gate: { on: true, th: -50, atk: 2, hold: 60, rel: 120 }, trimDb: 0, latFixMs: 0,
   listen: "comp", hearCompWhileRec: false, sections: null, loop: false, loopSec: 0, secSrc: "user", userSet: { bpm: false, key: false }, sv: 2, locks: { voice: {}, midi: {} }, excluded: {}, midiTakes: [], takeNames: {}, nextTake: 1 };
 const state = Object.assign(JSON.parse(JSON.stringify(DEFAULT)), loadJSON(APP + "-settings") || {});
 if (state.sv !== 3) { state.sv = 3; state.loop = false; if (state.bk) state.bk.whole = true; } // full song by default (looping is opt-in)
 for (const k of ["weights", "gains", "mutes", "gate", "locks", "userSet"]) state[k] = Object.assign(JSON.parse(JSON.stringify(DEFAULT[k])), state[k] || {});
-let ver = 1; const save = () => { ver++; localStorage.setItem(APP + "-settings", JSON.stringify(state)); };
+function storageWarning() {
+  $("storageWarning").hidden = false;
+}
+function persistSettings(){
+  try { localStorage.setItem(APP + "-settings", JSON.stringify(state)); }
+  catch { storageWarning(); }
+}
+let ver = 1; const save = () => { ver++; persistSettings(); };
 const prog = () => parseProg(state.chords) || parseProg("Am F C G");
 // ---------- song structure: sections play start to finish; "Loop this section" is opt-in ----------
 const DEF_SECS = [["Intro", 8, 0, 0.45], ["Verse 1", 8, 0, 0.7], ["Chorus", 8, 2, 1], ["Verse 2", 8, 0, 0.7], ["Chorus", 8, 2, 1], ["Bridge", 8, 1, 0.8], ["Chorus", 8, 2, 1], ["Outro", 8, 0, 0.45]];
@@ -150,10 +160,10 @@ const laneTakes = lane => lane === "voice" ? takes : midiTakes();
 const idb = { db: null,
   open(){ if (this.db) return Promise.resolve(this.db); return new Promise((res, rej) => { const r = indexedDB.open(APP, 2); r.onupgradeneeded = () => { const d = r.result; if (!d.objectStoreNames.contains("takes")) d.createObjectStore("takes", { keyPath: "id" }); if (!d.objectStoreNames.contains("files")) d.createObjectStore("files", { keyPath: "id" }); }; r.onsuccess = () => res(this.db = r.result); r.onerror = () => rej(r.error); }); },
   async tx(mode, fn){ const db = await this.open(); return new Promise((res, rej) => { const t = db.transaction("takes", mode), s = t.objectStore("takes"), r = fn(s); t.oncomplete = () => res(r && r.result); t.onerror = () => rej(t.error); }); },
-  put(t){ return this.tx("readwrite", s => s.put({ id: t.id, name: t.name, sr: t.sr, data: t.data, bpm: t.bpm, bars: t.bars, region: t.region, sung: t.sung, created: t.created })).catch(() => {}); },
-  del(id){ return this.tx("readwrite", s => s.delete(id)).catch(() => {}); },
-  clear(){ return this.tx("readwrite", s => s.clear()).catch(() => {}); },
-  all(){ return this.tx("readonly", s => s.getAll()).catch(() => []); } };
+  put(t){ return this.tx("readwrite", s => s.put({ id: t.id, name: t.name, sr: t.sr, data: t.data, bpm: t.bpm, bars: t.bars, region: t.region, sung: t.sung, created: t.created })).catch(storageWarning); },
+  del(id){ return this.tx("readwrite", s => s.delete(id)).catch(storageWarning); },
+  clear(){ return this.tx("readwrite", s => s.clear()).catch(storageWarning); },
+  all(){ return this.tx("readonly", s => s.getAll()).catch(() => { storageWarning(); return []; }); } };
 function resample(x, from, to){ if (from === to) return x; const n = Math.round(x.length * to / from), y = new Float32Array(n), r = from / to;
   for (let i = 0; i < n; i++) { const p = i * r, j = Math.floor(p), f = p - j; y[i] = (x[j] || 0) * (1 - f) + (x[j + 1] || 0) * f; } return y; }
 
@@ -295,8 +305,8 @@ function loadSample(s){ if (bufs[s.id]) return Promise.resolve(true); if (loadin
       bufs[s.id] = s.inst === "kit" ? b : toMono(b); missing.delete(s.id); return true; } catch (e) { missing.set(s.id, s); window.__loadLog.push({ id: s.id, err: String(e) }); return false; } finally { loading.delete(s.id); } })();
   loading.set(s.id, p); return p; }
 const filesFor = insts => SAMPLES.filter(s => s.inst === "kit" ? insts.includes("kit") : insts.includes(s.inst));
-const neededInsts = () => [...new Set(instsOf(song().events).concat(["kit", state.liveInst]))];
-async function ensureInstruments(insts){ const list = filesFor([...new Set(insts.concat(["kit"]))]), todo = list.filter(s => !bufs[s.id]);
+const neededInsts = () => [...new Set(instsOf(song().events).concat(state.src === "backing" ? [] : ["kit", state.liveInst]))];
+async function ensureInstruments(insts){ const list = filesFor([...new Set(insts)]), todo = list.filter(s => !bufs[s.id]);
   if (!todo.length) { paintLoad(); return missingLabels(list).length === 0; }
   let done = 0; paintLoad(`Loading samples 0/${todo.length}…`);
   const q = todo.slice(); await Promise.all(Array.from({ length: 6 }, async () => { while (q.length) { const s = q.shift(); await loadSample(s); done++; paintLoad(`Loading samples ${done}/${todo.length}…`); } }));
@@ -384,9 +394,9 @@ function stop(quiet){ clearInterval(timerId); timerId = null; const was = !!play
   if (rec && ctx) { recTick(); kept = keepPartial(); } play = null; if (rec) endRec();
   if (ctx) { const now = ctx.currentTime; for (const r of active) fastRelease(r, now); active.clear(); liveAllOff(true); }
   if (midiOut) for (let c = 0; c < 16; c++) { midiOut.send([0xB0 | c, 123, 0]); midiOut.send([0xB0 | c, 120, 0]); }
-  paintTransport(); if (kept) setStatus(`Stopped. Kept ${kept}: the bars you sang are scored, the rest are marked "not sung".`); else if (was && !quiet) setStatus("Stopped."); }
+  paintTransport(); lastBar = -1; paintPlayhead(curBar()*STEPS); if (kept) setStatus(`Stopped. Kept ${kept}: the bars you sang are scored, the rest are marked "not sung".`); else if (was && !quiet) setStatus("Stopped."); }
 function draw(){ if (!play) return; const now = ctx.currentTime; let cur = null; for (const e of stepLog) { if (e.time <= now) cur = e; else break; }
-  if (cur) { paintPlayhead(cur.s); if (window.__pro) window.__pro.draw(cur, now); } if (rec) paintRecHud(); requestAnimationFrame(draw); }
+  if (cur) { window.studioPosition?.(cur.s + (now - cur.time) / stepDur()); paintPlayhead(cur.s); if (window.__pro) window.__pro.draw(cur, now); } if (rec) paintRecHud(); requestAnimationFrame(draw); }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") { if (play) { stop(true); setStatus("Stopped because the tab was hidden or the screen locked. Anything you sang so far was kept as a take. Press Play to start again."); } liveAllOff(); } });
 async function measureStopSilence(){ const a = new Float32Array(bus.anT.fftSize), t0 = performance.now(); stop(); for (let i = 0; i < 200; i++) { await new Promise(r => setTimeout(r, 2)); bus.anT.getFloatTimeDomainData(a); let p = 0; for (const x of a) p = Math.max(p, Math.abs(x)); if (p < 0.001) return { ms: performance.now() - t0, peak: p }; } return { ms: null }; }
 
@@ -405,7 +415,7 @@ function planRec(){ const from = state.recFrom || "top", [lo, hi] = playRange(),
 async function startRec(){ recErr("");
   try { await ensureCtx(); } catch (e) { recErr("Your browser can't start audio here (" + e.name + "). Try Safari or Chrome, and make sure the page is https."); return false; }
   if (ctx.state !== "running") { recErr("Audio is paused by the browser (iPhone silent mode, another app, or no tap yet).", true); return false; }
-  if (!mic && !midiInPort && !state.recordKeys) { if (!recSupported()) { recErr("This browser can't record from a microphone (no getUserMedia / AudioWorklet). Use Safari 14.5+ or Chrome, or import takes from your DAW."); return false; }
+  if (!mic && (lane === "voice" || (!midiInPort && !state.recordKeys))) { if (!recSupported()) { recErr("This browser can't record from a microphone (no getUserMedia / AudioWorklet). Use Safari 14.5+ or Chrome, or import takes from your DAW."); return false; }
     if (!(await enableMic())) return false; }
   if (gated() && takes.length >= FREE_TAKES && midiTakes().length >= FREE_TAKES) { setStatus(`The free version keeps ${FREE_TAKES} takes per lane. Delete one or unlock TakeKit.`); return false; }
   const wasPlaying = !!play, from = state.recFrom || "top"; capChunks.length = 0; recNotes.length = 0; const plan = planRec();
@@ -457,10 +467,17 @@ registerProcessor("tkcap", TKCap);`;
 let mic = null; const capChunks = []; let peakHold = 0, gateG = 0, clipUntil = 0;
 const dbToGain = d => Math.pow(10, d / 20);
 const gateMsg = () => ({ on: state.gate.on, th: dbToGain(state.gate.th), atk: state.gate.atk / 1000, hold: state.gate.hold / 1000, rel: state.gate.rel / 1000 });
-async function enableMic(){ await ensureCtx(); if (mic) return true;
+let micPending;
+function enableMic(){
+  if (!micPending) micPending = connectMic().finally(() => { micPending = null; });
+  return micPending;
+}
+async function connectMic(){ await ensureCtx(); if (mic) return true;
+  let stream;
   try { const c = { echoCancellation: false, noiseSuppression: false, autoGainControl: false }; if (state.audioIn) c.deviceId = { exact: state.audioIn };
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: c });
-    if (!ctx.__tkcap) { await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([CAPTURE_SRC], { type: "application/javascript" }))); ctx.__tkcap = true; }
+    stream = await navigator.mediaDevices.getUserMedia({ audio: c });
+    if (!ctx.__tkcap) { const url = URL.createObjectURL(new Blob([CAPTURE_SRC], { type: "application/javascript" }));
+      try { await ctx.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); } ctx.__tkcap = true; }
     const src = ctx.createMediaStreamSource(stream), trim = ctx.createGain(), node = new AudioWorkletNode(ctx, "tkcap", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] }), mon = ctx.createGain();
     trim.gain.value = dbToGain(state.trimDb); mon.gain.value = state.monitor ? 1 : 0; src.connect(trim); trim.connect(node); node.connect(mon); mon.connect(window.__pro ? window.__pro.monitorDest() : bus.mon); // gate (worklet) first, then the vocal chain
     node.port.onmessage = e => { const m = e.data; if (m.pk !== undefined) { peakHold = Math.max(m.pk, peakHold * 0.85); gateG = m.g; if (m.pk >= 0.98) clipUntil = performance.now() + 1200; paintMeter(); return; } capChunks.push(m); };
@@ -468,7 +485,7 @@ async function enableMic(){ await ensureCtx(); if (mic) return true;
     recErr(""); tr.onended = () => { if (mic && mic.stream === stream) { disableMic(); recErr("The microphone was disconnected. Plug it back in and press Record (or Turn mic on)."); } };
     mic = { stream, src, trim, node, mon, inLat: typeof s.latency === "number" ? s.latency : 0.01, label: tr.label }; node.port.postMessage(gateMsg()); if (rec) node.port.postMessage({ rec: true });
     paintMicState(); ui.micBtn.textContent = "Turn mic off"; listDevices(); return true; }
-  catch (e) { const n = e && e.name, m = !recSupported() ? "This browser can't use a microphone here (needs Safari 14.5+ or Chrome over https)."
+  catch (e) { stream?.getTracks().forEach(t => t.stop()); const n = e && e.name, m = !recSupported() ? "This browser can't use a microphone here (needs Safari 14.5+ or Chrome over https)."
       : n === "NotAllowedError" || n === "SecurityError" ? "Microphone permission is blocked. iPhone: tap “aA” in Safari’s address bar › Website Settings › Microphone › Allow (or Settings › Safari › Microphone), then reload. Desktop: click the lock icon next to the address, allow the microphone, and press Record again."
       : n === "NotFoundError" || n === "OverconstrainedError" ? "No microphone found" + (state.audioIn ? " (the input you picked is unplugged; switched back to the default input, press Record again)" : ". Plug in a mic or headset and press Record again") + "."
       : n === "NotReadableError" || n === "AbortError" ? "The microphone is busy in another app (a call, voice memo or another tab). Close it and press Record again."
@@ -478,7 +495,7 @@ async function enableMic(){ await ensureCtx(); if (mic) return true;
 function paintMicState(){ if (!mic) { ui.micState.textContent = "Mic off."; return; } ui.micState.textContent = `Mic on: ${mic.label || "default input"} · ${ctx.sampleRate} Hz · ${state.monitor ? "you hear yourself live through your output (use headphones to avoid feedback)" : "monitor off"} · takes are recorded dry, before the gate`; }
 function disableMic(){ if (!mic) return; mic.stream.getTracks().forEach(t => t.stop()); try { mic.src.disconnect(); mic.node.disconnect(); mic.mon.disconnect(); } catch (e) {} mic = null; paintMicState(); ui.micBtn.textContent = "Turn mic on"; peakHold = 0; paintMeter(); }
 function paintMeter(){ const m = $("meterBar"), cl = $("clip"), gl = $("gateLed"); if (!m) return; const db = peakHold > 1e-5 ? 20 * Math.log10(peakHold) : -90;
-  m.style.width = clamp((db + 60) / 60 * 100, 0, 100) + "%"; cl.classList.toggle("on", performance.now() < clipUntil); gl.classList.toggle("on", state.gate.on && gateG > 0.5); gl.textContent = state.gate.on ? (gateG > 0.5 ? "gate open" : "gate closed") : "gate off"; }
+  m.style.width = clamp((db + 60) / 60 * 100, 0, 100) + "%"; $("inputPeak").style.width = m.style.width; cl.classList.toggle("on", performance.now() < clipUntil); gl.classList.toggle("on", state.gate.on && gateG > 0.5); gl.textContent = state.gate.on ? (gateG > 0.5 ? "gate open" : "gate closed") : "gate off"; }
 function sliceCapture(t0, dur){ const sr = ctx.sampleRate, n = Math.round(dur * sr), out = new Float32Array(n), f0 = Math.round((t0 + latencyS()) * sr);
   for (const c of capChunks) { const a = c.f - f0; if (a + c.d.length <= 0 || a >= n) continue; for (let i = Math.max(0, -a); i < c.d.length && a + i < n; i++) out[a + i] = c.d[i]; }
   return out; }
@@ -487,11 +504,14 @@ function sliceCapture(t0, dur){ const sr = ctx.sampleRate, n = Math.round(dur * 
 async function importFiles(files){ await ensureCtx(); let made = 0; const L = Math.round(loopDur() * ctx.sampleRate);
   for (const f of files) { let b; try { b = await ctx.decodeAudioData(await f.arrayBuffer()); } catch (e) { setStatus(`Couldn't read ${f.name} (${e.name}).`); continue; }
     const m = new Float32Array(b.length); for (let c = 0; c < b.numberOfChannels; c++) { const d = b.getChannelData(c); for (let i = 0; i < b.length; i++) m[i] += d[i] / b.numberOfChannels; }
-    const passes = Math.max(1, Math.round(m.length / L));
+    // Keep a short final pass instead of silently discarding it. Ignore codec padding.
+    const passes = Math.max(1, Math.ceil((m.length - ctx.sampleRate * 0.05) / L));
     for (let p = 0; p < passes; p++) { if (gated() && takes.length >= FREE_TAKES) { setStatus(`The free version keeps ${FREE_TAKES} takes. Unlock to import more.`); break; }
       const data = new Float32Array(L); data.set(m.subarray(p * L, Math.min(m.length, (p + 1) * L)));
       const t = { id: "v" + Date.now().toString(36) + state.nextTake, name: (passes > 1 ? f.name.replace(/\.[^.]+$/, "").slice(0, 18) + " p" + (p + 1) : f.name.replace(/\.[^.]+$/, "").slice(0, 22)), lane: "voice", sr: ctx.sampleRate, data, bpm: state.bpm, bars: state.bars, created: Date.now() };
-      state.nextTake++; t.an = analyzeAudio(t); takes.push(t); idb.put(t); made++; } }
+      const remaining = m.length - p * L;
+      if (remaining < L - ctx.sampleRate * 0.05) t.sung = t.region = [0, Math.ceil(remaining / L * state.bars)];
+      state.nextTake++; t.an = analyzeAudio(t); takes.push(t); await idb.put(t); made++; } }
   save(); paintTakes(); if (made) setStatus(`Imported ${made} take${made > 1 ? "s" : ""} at ${state.bpm} BPM, ${state.bars} bars. TakeKit comped them; press Play.`); return made; }
 
 // ---------- export: OfflineAudioContext, 48 kHz, exact bar length, downbeat at sample 0, tail folded, peak -1 dBFS ----------
@@ -502,7 +522,7 @@ function exportEvents(){ return (state.src === "backing" ? [] : bandEvents(state
 const CHUNK_S = () => window.__tkChunkS || (isIOS() ? 45 : 120), barSmpOf = () => 4 * 60 / state.bpm * SR, smpAt = b => Math.round(b * 4 * 60 / state.bpm * SR);
 async function renderMix(o){ o = o || {}; const sd = stepDur(), r0 = o.range ? o.range[0] : 0, r1 = o.range ? o.range[1] : state.bars, S0 = smpAt(r0), N = smpAt(r1) - S0, T = Math.round(TAIL_S * SR), evs = exportEvents();
   const only = o.only || CHAIRS.map(c => c.id).concat(["voice"], window.__pro && window.__pro.bkInMix() ? ["backing"] : []);
-  const need = instsOf(evs.filter(e => only.includes(e.ch))); if (!(await ensureInstruments(need))) throw new Error("Missing instruments: " + missingLabels(filesFor(need.concat(["kit"]))).join(", ") + ". Tap Retry next to the sample list, then export again.");
+  const need = [...new Set(evs.filter(e => only.includes(e.ch)).map(e => e.i))]; if (!(await ensureInstruments(need))) throw new Error("Missing instruments: " + missingLabels(filesFor(need.concat(["kit"]))).join(", ") + ". Tap Retry next to the sample list, then export again.");
   const barSmp = barSmpOf(), cb = Math.max(1, Math.floor(CHUNK_S() * SR / barSmp)), forceChunk = o.chunked === true, nCh = (forceChunk || (r1 - r0) * barSmp > CHUNK_S() * SR) ? Math.ceil((r1 - r0) / cb) : 1;
   let ch; try { ch = [new Float32Array(N), new Float32Array(N)]; } catch (e) { throw memErr(r1 - r0); }
   const v = only.includes("voice") && !state.voiceMute && takes.length ? renderVoice(choiceFor("voice", o.listen || "comp"), takes[0].sr) : null, cache = {};
@@ -600,7 +620,7 @@ function expProgress(p){ const el = document.getElementById("expProg"); if (!el)
 // ---------- Lemon Squeezy license gate (restricted to our store + product; empty config = checkout not live yet) ----------
 const LEMON = { checkoutUrl: "", storeId: null, productId: null, price: "$24 once" };
 const LS_API = "https://api.lemonsqueezy.com/v1/licenses/";
-const lic = loadJSON(APP + "-license") || { valid: false };
+const lic = loadJSON("takekit-license") || { valid: false };
 const configured = () => !!(LEMON.storeId && LEMON.productId);
 // No Lemon Squeezy product configured = nobody can buy, so nothing is gated. Gating resumes on its own once a product is set.
 const gated = () => configured() && !lic.valid;
@@ -613,7 +633,7 @@ async function activateKey(key){ if (!configured()) return { ok: false, reason: 
   if (!ours(j)) { if (j.instance) lsCall("deactivate", { license_key: key, instance_id: j.instance.id }).catch(() => {}); return { ok: false, reason: "That key is for a different product." }; }
   return { ok: true, instance: j.instance.id }; }
 async function validateKey(key, instance){ if (!configured()) return false; const j = await lsCall("validate", { license_key: key, instance_id: instance }); return !!j.valid && ours(j); }
-const saveLic = () => localStorage.setItem(APP + "-license", JSON.stringify(lic));
+const saveLic = () => localStorage.setItem("takekit-license", JSON.stringify(lic));
 
 // ---------- Web MIDI in/out ----------
 let midiAccess = null, midiOut = null, midiInPort = null;
@@ -637,7 +657,16 @@ function liveVoice(note, vel, t){ const i = state.liveInst, ns = nearestSample(i
   const src = ctx.createBufferSource(), g = ctx.createGain(); src.buffer = buf; src.playbackRate.value = Math.pow(2, ns.shift / 12);
   if (INST[i].sus) { const [a, b] = loopPoints(buf); if (b - a > 0.2) { src.loop = true; src.loopStart = a; src.loopEnd = b; } }
   g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vel * INST[i].gain, t + 0.005); src.connect(g); g.connect(bus.live); src.start(t, onsetOf(buf)); src.stop(t + 30); return { src, g }; }
-function liveOn(note, vel, src){ if (!ctx || ctx.state !== "running") { setStatus("Tap to start audio first."); return; } const t = ctx.currentTime + 0.005, key = src + ":" + note;
+const pendingKeys = new Set();
+function liveOn(note, vel, src){
+  if (!ctx || ctx.state !== "running") {
+    const key=src+":"+note;
+    pendingKeys.add(key);
+    ensureCtx().then(() => {
+      if (pendingKeys.delete(key) && ctx.state === "running") liveOn(note,vel,src);
+    }).catch(() => { pendingKeys.delete(key); setStatus("Press Play to enable audio."); });
+    return;
+  } const t = ctx.currentTime + 0.005, key = src + ":" + note;
   window.__liveLog.push({ note, vel, src, t, playing: !!play }); keyVis(note, true); const old = liveVoices.get(key); if (old) releaseVoice(old, t);
   if (!bufs[nearestSample(state.liveInst, note).id]) ensureInstruments([state.liveInst]);
   const v = liveVoice(note, vel, t), r = { vs: v ? [v] : [], note };
@@ -645,9 +674,9 @@ function liveOn(note, vel, src){ if (!ctx || ctx.state !== "running") { setStatu
   liveVoices.set(key, r); }
 function releaseVoice(r, t, fast){ if (r.done) return; r.done = true; if (r.recN && r.recN.off == null) r.recN.off = ctx.currentTime; const rel = fast ? FAST_RELEASE : 0.15;
   for (const v of r.vs) { try { v.g.gain.cancelScheduledValues(t); v.g.gain.setValueAtTime(v.g.gain.value, t); v.g.gain.linearRampToValueAtTime(0, t + rel); v.src.stop(t + rel + 0.01); } catch (e) {} } }
-function liveOff(note, src){ const key = src + ":" + note, vo = liveVoices.get(key); keyVis(note, false); if (!vo) return; if (sustain) { vo.sustained = true; return; } liveVoices.delete(key); releaseVoice(vo, ctx.currentTime); }
+function liveOff(note, src){ pendingKeys.delete(src+":"+note); const key = src + ":" + note, vo = liveVoices.get(key); keyVis(note, false); if (!vo) return; if (sustain) { vo.sustained = true; return; } liveVoices.delete(key); releaseVoice(vo, ctx.currentTime); }
 function setSustain(down){ sustain = down; if (!down && ctx) for (const [k, vo] of [...liveVoices]) if (vo.sustained) { liveVoices.delete(k); releaseVoice(vo, ctx.currentTime); } }
-function liveAllOff(fast){ if (!ctx) return; for (const [, vo] of liveVoices) releaseVoice(vo, ctx.currentTime, fast); liveVoices.clear(); sustain = false; document.querySelectorAll(".down").forEach(k => k.classList.remove("down")); }
+function liveAllOff(fast){ pendingKeys.clear(); if (!ctx) return; for (const [, vo] of liveVoices) releaseVoice(vo, ctx.currentTime, fast); liveVoices.clear(); sustain = false; document.querySelectorAll(".down").forEach(k => k.classList.remove("down")); }
 const KEYMAP = "AWSEDFTGYHUJK";
 function keyVis(n, on){ document.querySelectorAll(`[data-n="${n}"]`).forEach(k => k.classList.toggle("down", on)); }
 
@@ -668,8 +697,8 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ui = {}; let lane = "voice";
 function setStatus(m){ if (ui.status) ui.status.textContent = m; }
-function paintLoad(msg){ if (!ui.load) return; const miss = missingLabels(); if (msg) { ui.load.textContent = msg; ui.load.className = "load busy"; return; }
-  if (miss.length) { ui.load.innerHTML = "<b>Missing instruments:</b> " + miss.map(esc).join(", ") + ". These samples didn't load (sample host blocked or offline). Playback and export stay off until they load. <button id='retry'>Retry</button>"; ui.load.className = "load bad"; $("retry").onclick = async () => { for (const s of [...missing.values()]) missing.delete(s.id); await ensureInstruments(neededInsts()); };
+function paintLoad(msg){ if (!ui.load) return; const miss = missingLabels(filesFor(neededInsts())); if (msg) { ui.load.textContent = msg; ui.load.className = "load busy"; return; }
+  if (miss.length) { ui.load.innerHTML = "<b>Missing instruments:</b> " + miss.map(esc).join(", ") + ". These samples didn't load (sample host blocked or offline). Retry to use these instruments. <button id='retry'>Retry</button>"; ui.load.className = "load bad"; $("retry").onclick = async () => { for (const s of [...missing.values()]) missing.delete(s.id); await ensureInstruments(neededInsts()); };
   } else { const n = Object.keys(bufs).length; ui.load.textContent = n ? `Real samples ready: ${n} files (FluidR3 GM pinned @${SF_SHA.slice(0, 7)} + CC0 Virtuosity kit).` : "Samples load when the page opens."; ui.load.className = "load ok"; } }
 function paintTransport(){ if (!ui.play) return; ui.play.textContent = play ? "■ Stop" : state.loop ? "▶ Play loop (" + ((regions()[state.loopSec] || {}).name || "section") + ")" : "▶ Play song"; if (ui.loopOn) ui.loopOn.checked = state.loop; ui.play.classList.toggle("on", !!play);
   ui.rec.textContent = rec ? "● Recording takes… (Stop to finish)" : "● Record takes"; ui.rec.classList.toggle("rec", !!rec); document.body.classList.toggle("recording", !!rec); }
@@ -683,7 +712,7 @@ function paintPlayhead(step){ const bar = Math.floor(step / STEPS);
     if (ui.tl) { ui.tl.querySelectorAll(".now").forEach(e => e.classList.remove("now")); const c = ui.tl.querySelector(`[data-bar="${bar}"]`); if (c) c.classList.add("now"); } }
   const k = Math.floor(step / (loopSteps() / nSeg())); if (k === lastSeg) return; lastSeg = k; document.querySelectorAll(".grid .now").forEach(e => e.classList.remove("now")); document.querySelectorAll(`.grid [data-col="${k}"]`).forEach(e => e.classList.add("now")); }
 function paintTimeline(){ if (!ui.tl) return; const rs = regions(), lr = state.loop ? rs[state.loopSec] : null;
-  ui.tl.innerHTML = rs.map((r, i) => `<div class="tsec ${r === lr ? "looped" : ""}" style="flex:${r.b1 - r.b0}"><button class="tname" data-seek="${r.b0}" data-ri="${i}" title="Jump to ${esc(r.name)}">${esc(r.name)}${r.sec && r.sec.lock ? " 🔒" : ""}</button><div class="tbars">`
+  ui.tl.innerHTML = rs.map((r, i) => `<div class="tsec ${r === lr ? "looped" : ""}" style="flex:${r.b1 - r.b0}"><button class="tname" data-seek="${r.b0}" data-ri="${i}" data-short="${esc(r.name.slice(0,1))}${i+1}" aria-label="Jump to ${esc(r.name)}, bar ${r.b0+1}" title="Jump to ${esc(r.name)}">${esc(r.name)}${r.sec && r.sec.lock ? " 🔒" : ""}</button><div class="tbars">`
     + Array.from({ length: r.b1 - r.b0 }, (_, j) => `<i data-bar="${r.b0 + j}" title="Bar ${r.b0 + j + 1} · ${esc(chName(chordAt(r.b0 + j)))}"></i>`).join("") + "</div></div>").join("");
   ui.tl.querySelectorAll("[data-seek]").forEach(b => b.onclick = () => seekBar(+b.dataset.seek)); ui.tl.querySelectorAll("[data-bar]").forEach(b => b.onclick = () => seekBar(+b.dataset.bar));
   lastBar = -1; paintPlayhead((cue || 0) * STEPS); }
@@ -698,7 +727,7 @@ function paintTakes(){ if (!ui.grid) return; const all = laneTakes(lane), okT = 
   for (const t of okT) { const ex = !!state.excluded[t.id], avg = Math.round(sc.segs.reduce((a, s) => a + (s.empty ? 0 : s.cells[t.id].score), 0) / Math.max(1, sc.segs.filter(s => !s.empty).length));
     h += `<tr class="${ex ? "ex" : ""}"><td class="nm"><span class="tn">${esc(takeName(t))}</span>${c.bestVoice === t.id || c.bestMidi === t.id ? ' <em class="tag">A</em>' : ""}</td><td>${avg}</td>`;
     for (let k = 0; k < N; k++) { const cell = sc.segs[k].cells[t.id], chosen = cmp.choice[k] === t.id, lk = locks[k] === t.id;
-      h += `<td data-col="${k}" data-seg="${k}" data-take="${esc(t.id)}" class="cell ${sc.segs[k].empty || cell.notSung ? "na" : cls(cell.score)} ${chosen ? "pick" : ""} ${lk ? "lk" : ""}" title="${esc(cell.reason)}">${sc.segs[k].empty ? "·" : cell.notSung ? "—" : cell.score}${lk ? "🔒" : ""}<i>${esc(sc.segs[k].empty ? "" : cell.reason)}</i></td>`; }
+      h += `<td data-col="${k}" data-seg="${k}" data-take="${esc(t.id)}" role="button" tabindex="0" aria-pressed="${lk}" class="cell ${sc.segs[k].empty || cell.notSung ? "na" : cls(cell.score)} ${chosen ? "pick" : ""} ${lk ? "lk" : ""}" title="${esc(cell.reason)}">${sc.segs[k].empty ? "·" : cell.notSung ? "—" : cell.score}${lk ? "🔒" : ""}<i>${esc(sc.segs[k].empty ? "" : cell.reason)}</i></td>`; }
     h += `<td class="acts"><button class="mini" data-act="solo" data-id="${esc(t.id)}" title="Hear only this take (loudness matched)">${state.listen === t.id ? "◉" : "○"} solo</button><button class="mini" data-act="ex" data-id="${esc(t.id)}">${ex ? "use" : "skip"}</button><button class="mini" data-act="ren" data-id="${esc(t.id)}">rename</button><button class="mini del" data-act="del" data-id="${esc(t.id)}">delete</button></td></tr>`; }
   h += `<tr class="silrow"><td class="nm">Silence</td><td></td>`; for (let k = 0; k < N; k++) h += `<td data-col="${k}" data-seg="${k}" data-take="none" class="cell sil ${locks[k] === "none" ? "lk pick" : ""}">${locks[k] === "none" ? "🔒" : "—"}</td>`; h += `<td></td></tr></tbody></table>`;
   ui.grid.innerHTML = h + incompatHtml(bad);
@@ -757,7 +786,7 @@ function paintMix(){ ui.mix.innerHTML = CHAIRS.map(c => `<div class="ch"><label>
   $("vg").oninput = e => { state.voiceGain = +e.target.value; saveMix(); }; $("vm").onclick = () => { state.voiceMute = !state.voiceMute; save(); applyMix(); paintMix(); };
   $("lg").oninput = e => { state.liveGain = +e.target.value; saveMix(); }; $("mg").oninput = e => { state.master = +e.target.value; saveMix(); }; }
 // mixer moves don't change the comp, so they save without invalidating the comp caches
-function saveMix(){ localStorage.setItem(APP + "-settings", JSON.stringify(state)); applyMix(); }
+function saveMix(){ persistSettings(); applyMix(); }
 function paintBrain(){ const w = state.weights; for (const k of ["pitch", "timing", "level", "presence"]) { $("w_" + k).value = w[k]; $("w_" + k + "_v").textContent = w[k]; }
   ui.sw.value = state.switchPen; $("sw_v").textContent = state.switchPen; ui.xf.value = state.xfadeMs; $("xf_v").textContent = state.xfadeMs + " ms"; ui.seam.value = state.seamMs; $("seam_v").textContent = "±" + state.seamMs + " ms"; }
 function paintInput(){ const g = state.gate; ui.gateOn.checked = g.on; ui.monitor.checked = state.monitor;
@@ -798,15 +827,26 @@ function setSetting(k, v){
   save(); if (["recipe", "liveInst", "bpm", "chords"].includes(k)) ensureInstruments(neededInsts()); paintSong(); paintTakes(); if (k === "liveInst" || k === "mutes") { paintMix(); refreshMidi(); } if (window.__pro) window.__pro.onSetting(k); return true; }
 
 function cantPlay(){ setStatus("Can't play yet: " + missingLabels(filesFor(neededInsts())).join(", ") + " didn't load. Press Retry in the samples line."); }
-async function tapStart(){ ui.tap.classList.add("hide"); await ensureCtx(); const ok = await ensureInstruments(neededInsts()); enableMic(); listDevices(); if (!ok) { cantPlay(); return; } setStatus("Audio on. Press ▶ Play loop to hear your band, then ● Record takes and sing a few passes."); }
+async function tapStart(){
+  if (mic) { if (rec) stop(); disableMic(); setStatus("Microphone off."); return; }
+  if (await enableMic()) setStatus(state.monitor ? "Monitoring live. Use headphones." : "Mic connected. Monitoring is off.");
+}
 function bind(){ for (const id of ["status", "load", "play", "rec", "pos", "grid", "why", "listen", "abA", "abB", "match", "bpm", "key", "mode", "chords", "bars", "recipe", "seg", "recipeNote", "chordErr", "barsNote", "mix", "sw", "xf", "seam",
     "gateOn", "monitor", "trim", "lat", "hearComp", "recKeys", "buy", "licState", "licKey", "licBtn", "stems", "wav", "mid", "kbd", "audioIn", "audioOut", "audioOutNote", "midiIn", "midiOut", "midiNote", "liveInst", "micBtn", "micState", "tap", "laneV", "laneM", "imp", "impFile", "clearTakes", "presetBpm", "ios", "tl", "loopOn"]) ui[id] = $(id);
   ui.loopOn.onchange = () => setSetting("loop", ui.loopOn.checked); $("secAdd").onclick = () => setSetting("sections", JSON.parse(JSON.stringify(state.sections)).concat([{ name: "Section " + (state.sections.length + 1), bars: 8, chords: "", rot: 0, energy: 0.8 }]));
   $("secReset").onclick = () => { if (confirm("Replace the song structure with the default full song (Intro, Verse, Chorus, Verse, Chorus, Bridge, Chorus, Outro = 64 bars)?")) setSetting("fullSong", true); };
   setOpts(ui.key, NAMES.map((n, i) => [i, n]), state.keyRoot); setOpts(ui.recipe, Object.entries(RECIPES).map(([k, r]) => [k, r.name]), state.recipe); setOpts(ui.liveInst, LIVE_INSTS.map(k => [k, INST[k].label]), state.liveInst);
-  ui.tap.onclick = tapStart;
-  ui.play.onclick = async () => { await ensureCtx(); ui.tap.classList.add("hide"); if (play) { stop(); return; } if (await ensureInstruments(neededInsts())) start(); else cantPlay(); };
-  ui.rec.onclick = async () => { await ensureCtx(); ui.tap.classList.add("hide"); if (rec) { stop(); return; } if (await ensureInstruments(neededInsts())) startRec(); else cantPlay(); };
+  $("tapBtn").onclick = tapStart;
+  ui.play.onclick = async () => { await ensureCtx(); if (play) { stop(); return; } if (await ensureInstruments(neededInsts())) start(); else cantPlay(); };
+  ui.rec.onclick = async () => {
+    if (rec) { stop(); return; }
+    ui.rec.disabled = true;
+    try {
+      await ensureCtx();
+      if (await ensureInstruments(neededInsts())) await startRec(); else cantPlay();
+    } catch(e) { recErr("Could not start recording. " + e.message); }
+    finally { ui.rec.disabled = false; }
+  };
   ui.bpm.onchange = () => setSetting("bpm", ui.bpm.value); ui.key.onchange = () => setSetting("keyRoot", +ui.key.value); ui.mode.onchange = () => setSetting("mode", ui.mode.value);
   ui.chords.onchange = () => setSetting("chords", ui.chords.value); ui.bars.onchange = () => setSetting("bars", +ui.bars.value); ui.recipe.onchange = () => setSetting("recipe", ui.recipe.value); ui.seg.onchange = () => setSetting("seg", +ui.seg.value);
   ui.presetBpm.onclick = () => setSetting("bpm", RECIPES[state.recipe].bpm);
@@ -821,14 +861,14 @@ function bind(){ for (const id of ["status", "load", "play", "rec", "pos", "grid
   ui.lat.oninput = () => { state.latFixMs = +ui.lat.value; saveMix(); paintInput(); };
   ui.hearComp.onchange = () => { state.hearCompWhileRec = ui.hearComp.checked; saveMix(); }; ui.recKeys.onchange = () => { state.recordKeys = ui.recKeys.checked; saveMix(); };
   if ($("recFrom")) { $("recFrom").value = state.recFrom || "top"; $("recFrom").onchange = e => { state.recFrom = e.target.value; save(); }; }
-  ui.micBtn.onclick = async () => { if (mic) disableMic(); else { await enableMic(); ui.tap.classList.add("hide"); } };
+  ui.micBtn.onclick = async () => { await tapStart(); };
   ui.audioIn.onchange = async () => { state.audioIn = ui.audioIn.value; saveMix(); if (mic) { disableMic(); await enableMic(); } };
   ui.audioOut.onchange = async () => { state.audioOut = ui.audioOut.value; saveMix(); await applySink(); };
   ui.midiIn.onchange = () => { state.midiIn = ui.midiIn.value; saveMix(); refreshMidi(); }; ui.midiOut.onchange = () => { state.midiOut = ui.midiOut.value; saveMix(); refreshMidi(); };
   ui.liveInst.onchange = () => setSetting("liveInst", ui.liveInst.value);
   $("octDn").onclick = () => { state.kbdOct = Math.max(1, state.kbdOct - 1); saveMix(); paintKeys(); }; $("octUp").onclick = () => { state.kbdOct = Math.min(6, state.kbdOct + 1); saveMix(); paintKeys(); };
   const held = new Set(); const kn = e => { const i = KEYMAP.indexOf(e.key.toUpperCase()); return i < 0 ? null : state.kbdOct * 12 + 12 + i; };
-  addEventListener("keydown", e => { if (e.target.matches("input,select,textarea") || e.repeat || e.metaKey || e.ctrlKey) return; if (e.code === "Space") { e.preventDefault(); ui.play.click(); return; } const n = kn(e); if (n == null || held.has(n)) return; held.add(n); liveOn(n, 0.8, "screen"); });
+  addEventListener("keydown", e => { if (e.defaultPrevented || e.target.matches("input,select,textarea") || e.repeat || e.metaKey || e.ctrlKey) return; if (e.code === "Space") { if (e.target.matches("button")) return; e.preventDefault(); ui.play.click(); return; } const n = kn(e); if (n == null || held.has(n)) return; held.add(n); liveOn(n, 0.8, "screen"); });
   addEventListener("keyup", e => { const n = kn(e); if (n == null) return; held.delete(n); liveOff(n, "screen"); });
   ui.imp.onclick = () => ui.impFile.click(); ui.impFile.onchange = async () => { if (ui.impFile.files.length) await importFiles([...ui.impFile.files]); ui.impFile.value = ""; };
   ui.clearTakes.onclick = async () => { if (!confirm("Delete every take? This can't be undone.")) return; takes = []; state.midiTakes = []; state.locks = { voice: {}, midi: {} }; state.excluded = {}; state.takeNames = {}; state.listen = "comp"; await idb.clear(); save(); paintTakes(); setStatus("All takes cleared."); };
@@ -850,8 +890,11 @@ function bind(){ for (const id of ["status", "load", "play", "rec", "pos", "grid
 
 async function boot(){ bind(); paintAll();
   const rows = await idb.all(); takes = (rows || []).map(r => Object.assign(r, { lane: "voice" })); for (const t of takes) t.an = analyzeAudio(t); ver++; paintTakes();
+  $("connectMidi").onclick = async () => {
+  await ensureCtx();
   if (navigator.requestMIDIAccess) { try { midiAccess = await navigator.requestMIDIAccess({ sysex: false }); midiAccess.onstatechange = refreshMidi; refreshMidi(); } catch (e) { ui.midiNote.textContent = "MIDI access was blocked. The on-screen keys below still play."; } }
   else ui.midiNote.textContent = "This browser has no Web MIDI (Safari). Use Chrome or Edge for a MIDI keyboard; the on-screen keys below still play.";
+  };
   listDevices(); ensureInstruments(neededInsts());
   if (lic.valid && lic.key && configured()) validateKey(lic.key, lic.instance).then(ok => { if (!ok) { lic.valid = false; saveLic(); paintLicense(); } }).catch(() => {}); }
 
@@ -860,4 +903,4 @@ window.__takekit = { state, setSetting, ensureCtx, start, stop, startRec, export
   takes: () => takes, midiTakes, ready: () => loading.size === 0 && Object.keys(bufs).length > 0 && missingLabels(filesFor(neededInsts())).length === 0, play: () => play, active: () => active.size, liveVoices: () => liveVoices.size, sustainOn: () => sustain, INST, KIT, SAMPLES, bufs: () => Object.keys(bufs).length, latencyS, segLabel, ctx: () => ctx, measureStopSilence, missingLabels, neededInsts, filesFor, liveOn, liveOff, setSustain, onMidi, lic, LEMON, choiceFor, playing: () => !!play, recording: () => !!rec, recState: () => rec && { passes: rec.passes.map(p => Object.assign({}, p)), at: rec.at, end: rec.end }, curBar, keepPartial, recErr, enableMic, disableMic, mic: () => mic, idb, peak: () => peakHold,
   async importBytes(b64, name){ const bin = atob(b64), u = new Uint8Array(bin.length); for (let i = 0; i < u.length; i++) u[i] = bin.charCodeAt(i); return importFiles([new File([u], name || "take.wav", { type: "audio/wav" })]); },
   seekBar, regions, playRange, chordAt, energyAt, normSections, defaultSections, barLog: () => window.__barLog, cue: () => cue, lock(l, k, id){ state.locks[l][k] = id; save(); paintTakes(); }, paintTakes, enableMic };
-normSections(); boot();
+normSections(); const engineReady = boot();

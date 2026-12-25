@@ -2,14 +2,41 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>TakeKit: sing the passes, get the comp</title>
 <meta name="description" content="Loop your chords on a real-sample band, sing (or play) pass after pass, and TakeKit scores every bar of every take and builds the best comp, with seams hidden at the quietest point. Exports a grid-locked WAV, MIDI and stems.">
-<link rel="stylesheet" href="styles.css"></head>
+<link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="studio.css"><link rel="icon" href="data:,"></head>
 <body>
-<div id="tap" class="tap"><button id="tapBtn">Tap to start audio + mic<small>TakeKit plays a real-sample band and listens to your mic. Headphones are best: you hear yourself live.</small></button></div>
-<header><div class="brand"><b>TakeKit</b><span>by WorkinWithAI</span></div>
-<p class="pitch">Sing pass after pass over <b>your</b> loop. TakeKit scores every bar of every take for pitch, timing, level and dropouts, then stitches the best comp with the seams hidden in the breaths. Every pick is yours to change.</p></header>
+<header class="top">
+  <div class="wordmark"><svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true"><path stroke="currentColor" stroke-width="4.8" stroke-linecap="round" d="M4 18v5m8-13v20m8-25v30m8-23v16m8-11v6"/></svg>TakeKit</div>
+  <nav aria-label="Workspace"></nav>
+  <button data-open="export" class="gold">Export <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg></button>
+</header>
+<div id="storageWarning" role="alert" hidden>Local storage failed. Keep this tab open and export your takes before leaving.</div>
+<div id="session">
+  <div><div class="eyebrow" id="context">LOCAL SESSION</div>
+  <button id="nameSong" title="Rename session"><span>Untitled session</span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m4 16 12-12 4 4-12 12H4zM14 6l4 4"/></svg></button></div>
+  <div id="properties"><button data-open="song" id="tempo"></button><button data-open="song" id="scale"></button><button data-open="song" id="length"></button></div>
+  <button id="bring">+ Add backing</button>
+</div>
 <p id="ios" class="hint ios" hidden>iPhone/iPad: flip the silent switch off (or use headphones). iOS mutes web audio when the ringer is silenced.</p>
 <main>
-<section class="card song"><h2>1 · Your song</h2>
+<section class="card transport">
+  <div id="deck"><output id="clock">00:00</output>
+  <button id="home" title="Go to first bar" aria-label="Go to first bar">Ⅰ◀</button>
+  <button id="play" class="big">▶ Play song</button>
+  <button id="rec" class="big recb">● Record takes</button>
+  <label class="loopt"><input id="loopOn" type="checkbox"> Loop this section</label>
+  <label class="loopt">Record from <select id="recFrom"><option value="top">top (song or loop)</option><option value="here">current bar</option><option value="sec">punch-in: this section only</option></select></label>
+  <div id="tap"><div class="peak" aria-label="Mic level"><i id="inputPeak"></i></div><button id="tapBtn">Enable mic</button></div></div>
+  <div class="pos"><span id="pos">—</span></div>
+  <section id="arrangement" aria-label="Song timeline">
+    <div class="ruler"><b>TRACKS</b><div id="tl" class="tl" title="Click a bar or a section name to jump there"></div></div>
+    <div id="tracks"></div><div id="rail"><i id="needle"></i></div>
+  </section>
+  <div id="recErr" class="recerr" role="alert" hidden></div>
+  <div id="recHud" class="rechud" role="status" aria-live="polite" hidden><b class="dot">● REC</b><span id="recInfo"></span><div class="rmeter" title="Input level"><div id="recMeter"></div></div><div class="rgrow" title="Take progress"><div id="recGrow"></div></div></div>
+  <div id="status" class="status" role="status">Choose a section to cue it, or record from the top.</div>
+  <div id="load" class="load">Loading samples…</div>
+</section>
+<section class="card song"><h2>Arrangement</h2>
   <div class="row">
     <label>BPM <input id="bpm" type="number" min="60" max="180" step="1"></label>
     <label>Key <select id="key"></select> <select id="mode"><option value="minor">minor</option><option value="major">major</option></select></label>
@@ -25,7 +52,7 @@
     <div id="anOut" class="hint">Upload a backing, demo, guide vocal or MIDI file: TakeKit finds the tempo, downbeat, key, chords per bar, sections and section energy in your browser (nothing is uploaded), then shows them here for review before the band uses them. Your own BPM and key always win.</div></div>
 </section>
 
-<section class="card backing"><h2>1b · Backing track &amp; guide vocal <small>(files stay in this browser)</small></h2>
+<section class="card backing"><h2>Backing track &amp; guide vocal <small>(files stay in this browser)</small></h2>
   <div class="cols">
   <div id="bkBox">
     <h3>Backing track</h3>
@@ -50,26 +77,15 @@
   </div></div>
 </section>
 
-<section class="card transport">
-  <button id="play" class="big">▶ Play song</button>
-  <button id="rec" class="big recb">● Record takes</button>
-  <label class="loopt"><input id="loopOn" type="checkbox"> Loop this section</label>
-  <label class="loopt">Record from <select id="recFrom"><option value="top">top (song or loop)</option><option value="here">current bar</option><option value="sec">punch-in: this section only</option></select></label>
-  <div class="pos"><span id="pos">—</span></div>
-  <div id="tl" class="tl" title="Click a bar or a section name to jump there"></div>
-  <div id="recErr" class="recerr" role="alert" hidden></div>
-  <div id="recHud" class="rechud" role="status" aria-live="polite" hidden><b class="dot">● REC</b><span id="recInfo"></span><div class="rmeter" title="Input level"><div id="recMeter"></div></div><div class="rgrow" title="Take progress"><div id="recGrow"></div></div></div>
-  <div id="status" class="status" role="status">Your BPM, key and chords come first. Then sing a few passes.</div>
-  <div id="load" class="load">Loading samples…</div>
-</section>
 
-<section class="card takes"><h2>2 · Takes → comp</h2>
+
+<section class="card takes"><h2>Take comping</h2>
   <div class="row">
     <div class="tabs"><button id="laneV" class="tab on">Vocal / audio takes</button><button id="laneM" class="tab">MIDI takes</button></div>
     <label>Judge every <select id="seg"><option value="0.5">½ bar</option><option value="1">bar</option><option value="2">2 bars</option></select></label>
-    <div class="ab"><button id="abA" class="mini">A · best whole take</button><button id="abB" class="mini on">B · comp</button></div>
+    <div class="ab"><button id="abA" class="mini">A · Best take</button><button id="abB" class="mini on">B · Comp</button></div>
     <label>Listen <select id="listen"></select></label>
-    <button id="imp" class="mini">Import takes (WAV/MP3)…</button><input id="impFile" type="file" accept="audio/*" multiple hidden>
+    <button id="imp" class="mini">Import takes</button><input id="impFile" type="file" accept="audio/*" multiple hidden>
     <button id="clearTakes" class="mini del">Clear all takes</button>
   </div>
   <p id="match" class="hint"></p>
@@ -79,7 +95,7 @@
   <div id="why" class="why"></div>
 </section>
 
-<section class="card brain"><h2>3 · How it judges <small>(smart defaults, all editable)</small></h2>
+<section class="card brain"><h2>Comp preferences <small>(smart defaults, all editable)</small></h2>
   <div class="sliders">
     <label>Pitch <input id="w_pitch" type="range" min="0" max="5" step="0.5"> <b id="w_pitch_v"></b></label>
     <label>Timing <input id="w_timing" type="range" min="0" max="5" step="0.5"> <b id="w_timing_v"></b></label>
@@ -92,7 +108,7 @@
   <p class="hint">Pitch = cents off the nearest note, plus notes outside the key or chord. Timing = note starts against the 8th grid (16th for MIDI). Level = against the other takes in that bar, and clipping. Dropouts = missing words or notes.</p>
 </section>
 
-<section class="card inputs"><h2>4 · Inputs &amp; outputs</h2>
+<section class="card inputs"><h2>Inputs &amp; outputs</h2>
   <div class="cols">
     <div>
       <h3>Mic / audio in</h3>
@@ -112,7 +128,7 @@
     <div>
       <h3>Audio out</h3>
       <label>Output <select id="audioOut"></select></label><p id="audioOutNote" class="hint"></p>
-      <h3>MIDI</h3>
+      <h3>MIDI</h3><button id="connectMidi">Connect MIDI keyboard</button>
       <label>MIDI in <select id="midiIn"></select></label> <label>MIDI out <select id="midiOut"></select></label>
       <label>Your sound <select id="liveInst"></select></label>
       <p id="midiNote" class="hint"></p>
@@ -138,9 +154,9 @@
   <p class="hint">Order: noise gate (input) → high-pass → subtractive EQ → de-esser → fast + levelling compressor → tone EQ → saturation → output trim, with reverb and delay sends. Same graph live and in the offline export, with nothing random in it.</p>
 </section>
 
-<section class="card mixer"><h2>5 · Mix</h2><div id="mix" class="mix"></div><p class="hint">Every chair → master → safety limiter. Exports skip the limiter and are peak-normalised to −1 dBFS.</p></section>
+<section class="card mixer"><h2>Mixer</h2><div id="mix" class="mix"></div><p class="hint">Every chair → master → safety limiter. Exports skip the limiter and are peak-normalised to −1 dBFS.</p></section>
 
-<section class="card export"><h2>6 · Export</h2>
+<section class="card export"><h2>Export session</h2>
   <div class="row"><label>What to export <select id="expScope"><option value="song">Whole song</option></select></label><span id="expRange" hidden>bars <input id="expFrom" type="number" min="1" value="1" style="width:4.5em"> to <input id="expTo" type="number" min="1" value="8" style="width:4.5em"></span></div>
   <div class="row"><button id="wav">Export WAV</button><button id="mid">Export MIDI</button><button id="stems">Export stems ZIP</button><span id="expNote" class="hint"></span>
     <progress id="expProg" max="1" value="0" hidden></progress><div id="expMsg" class="expmsg" role="status" aria-live="polite"></div><div id="saveRow" class="row" hidden></div>
@@ -153,4 +169,5 @@
 <script src="app.js"></script>
 <script src="pro.js"></script>
 <script src="analyze.js"></script>
+<script src="studio.js"></script>
 </body></html>

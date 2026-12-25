@@ -48,7 +48,7 @@ function detectBpm(){ if (!bkMono) return null; const sr = 48000, H = 512, n = M
   let best = null, bv = -1; for (let bpm = 60; bpm <= 180; bpm += 0.5) { const lag = 60 / bpm * sr / H, L = Math.floor(lag); let s = 0, c = 0; for (let i = 0; i + L + 1 < env.length; i++) { const f = lag - L, v = env[i + L] * (1 - f) + env[i + L + 1] * f; s += env[i] * v; c++; } s /= Math.max(1, c); if (s > bv * 1.0001) { bv = s; best = bpm; } }
   if (!best) return null; while (best < 70) best *= 2; while (best > 160) best /= 2; return Math.round(best); }
 function fitWhole(){ if (!bk48 || state.src === "band") return; const n = Math.max(1, Math.min(1024, Math.floor((bk48.duration - state.bk.offsetMs / 1000 + 0.005) / barDur())));
-  state.bk.startBar = 0; state.bars = n; state.locks = { voice: {}, midi: {} }; }
+  state.bk.startBar = 0; if (state.bars !== n) state.locks = { voice: {}, midi: {} }; state.bars = n; }
 function snapOnset(t){ if (!bkMono) return t; const sr = 48000, w = 48, i0 = Math.max(0, Math.round((t - 0.04) * sr)), i1 = Math.min(bkMono.length, Math.round((t + 0.04) * sr)), env = [];
   for (let i = i0; i + w <= i1; i += w) { let m = 0; for (let j = i; j < i + w; j++) m = Math.max(m, Math.abs(bkMono[j])); env.push(m); }
   const pk = Math.max(0, ...env); if (pk < 1e-4) return t; let k = 0; while (k < env.length && env[k] < 0.5 * pk) k++; return (i0 + k * w) / sr; }
