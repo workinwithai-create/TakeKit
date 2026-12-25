@@ -19,7 +19,9 @@ def save24(fn,x,sr=48000):
   w=wave.open(fn,'wb'); w.setnchannels(x.shape[1]); w.setsampwidth(3); w.setframerate(sr); w.writeframes(b.tobytes()); w.close()
 async def wav(pg,o=None): r=await pg.evaluate("o=>window.__qa.wav(o)",o or {}); return load(base64.b64decode(r['b64']))
 async def boot(pg):
-  await pg.click('#tapBtn'); await pg.wait_for_function("document.getElementById('tap').classList.contains('hide')"); await pg.evaluate(HELP); await pg.wait_for_function(f"{F}.ready()",timeout=90000); await pg.evaluate(f"()=>{P}.ready")
+  await pg.click('#tapBtn'); await pg.evaluate(HELP); await pg.evaluate(f"()=>{P}.ready")
+  # Backing-only playback can be ready without any remote band samples.
+  await pg.wait_for_function(f"{P}.isBk() || {F}.ready()",timeout=90000)
 async def setv(pg,k,v): return await pg.evaluate(f"([k,v])=>{F}.setSetting(k,v)",[k,v])
 db=lambda a: round(float(20*np.log10(a+1e-12)),2)
 async def main():
@@ -36,7 +38,7 @@ async def main():
     save24(FX+'/guide-92bpm-Am-pad300.wav',np.vstack([np.zeros((int(PAD*48000),g.shape[1])),g]))
     open(FX+'/not-audio.mp3','w').write('this is a text file pretending to be an mp3\n'*50)
     # ---- bad file
-    await pg.select_option('#src','backing'); await pg.set_input_files('#bkFile',FX+'/not-audio.mp3'); await pg.wait_for_timeout(800)
+    await pg.click('[data-open="song"]'); await pg.select_option('#src','backing'); await pg.set_input_files('#bkFile',FX+'/not-audio.mp3'); await pg.wait_for_timeout(800)
     R['bad_file']={'msg':await pg.text_content('#bkErr'),'loaded':await pg.evaluate(f"()=>{P}.isBk()")}; R['bad_file']['pass']="can't decode" in R['bad_file']['msg'] and not R['bad_file']['loaded']
     # ---- upload backing, user BPM respected, offset, alignment
     await pg.set_input_files('#bkFile',FX+'/backing-92bpm-Am-pad300.wav'); await pg.wait_for_function(f"{P}.isBk()")
@@ -64,6 +66,7 @@ async def main():
     await setv(pg,'bars',8)
     # ---- import takes, include/exclude backing in the mix
     b64=base64.b64encode(open(QD+'/demo-takes-92bpm-Am.wav','rb').read()).decode(); await pg.evaluate("async b=>await window.__takekit.importBytes(b,'demo.wav')",b64)
+    await pg.click('[data-open="export"]')
     _,ni,xi=await wav(pg,{'gain':0.5,'noNorm':False}); await pg.uncheck('#bkInc'); _,ne,xe=await wav(pg,{'gain':0.5}); _,nv,xv=await wav(pg,{'only':['voice'],'gain':0.5}); await pg.check('#bkInc')
     R['include_exclude']={'frames':[ni,ne],'excluded_equals_vocal_only_maxdiff_dBFS':db(np.abs(xe-xv).max()),'included_minus_excluded_vs_backing_corr':round(float(np.corrcoef((xi-xe)[:,0],xb[:,0])[0,1]),4)}
     R['include_exclude']['pass']=ni==ne==EXP and np.abs(xe-xv).max()<1e-6 and R['include_exclude']['included_minus_excluded_vs_backing_corr']>0.99
@@ -78,7 +81,7 @@ async def main():
       'repeat_render_maxdiff_dBFS':db(np.abs(c1-c2).max()),'chain_vs_dry_rms_diff_dBFS':db(float(np.sqrt(((c1-xdr)**2).mean())))}
     pres={}
     for nm in ['Off','Clean Pop','Warm Ballad','Rap Upfront','Airy R&B','Rock Grit']:
-      await pg.select_option('#chPreset',nm); st=await pg.evaluate(f"()=>({{p:{F}.state.chain.preset,on:{F}.state.chain.on,ui:document.querySelectorAll('#chainUI fieldset').length}})")
+      await pg.click('[data-open="chain"]'); await pg.select_option('#chPreset',nm); st=await pg.evaluate(f"()=>({{p:{F}.state.chain.preset,on:{F}.state.chain.on,ui:document.querySelectorAll('#chainUI fieldset').length}})")
       _,nn,xx=await wav(pg); _,_,ya=await wav(pg,{'only':['voice'],'gain':1,'noNorm':True}); _,_,yb=await wav(pg,{'only':['voice'],'gain':1,'noNorm':True})
       pres[nm]={'state':st,'frames':nn,'peak_dBFS':db(np.abs(xx).max()),'deterministic_dBFS':db(np.abs(ya-yb).max())}
     R['chain']['presets']=pres; await pg.select_option('#chPreset','Clean Pop')
@@ -94,12 +97,18 @@ async def main():
       'scores_vs_key_take1':before[0],'scores_vs_guide_take1':after[0],'mix_excludes_guide_maxdiff_dBFS':db(np.abs(mg-mng).max()),'guide_forced_in_differs_dBFS':db(np.abs(mgg-mng).max())}
     R['guide']['pass']=all(int(x.split()[0])>=95 for x in after[0]) and R['guide']['score_default_on'] and R['guide']['rec_only_default'] and gl['len']==EXP and gl['rms']>0.01 and np.abs(mg-mng).max()<1e-6 and np.abs(mgg-mng).max()>1e-3
     # ---- stems ZIP (unlock flipped in memory for the test only)
+    await pg.click('[data-open="song"]')
     await pg.check('#gdStem'); await pg.evaluate(f"()=>{{ {F}.lic.valid=true }}")
-    z=await pg.evaluate(f"async()=>{{const r=await {F}.exportStemsBytes(); return {{name:r.name,b64:window.__qa.b64(r.zip)}}}}"); await pg.evaluate(f"()=>{{ {F}.lic.valid=false }}"); await pg.uncheck('#gdStem')
-    zb=base64.b64decode(z['b64']); open(OD+'/'+z['name'],'wb').write(zb); zf=zipfile.ZipFile(io.BytesIO(zb)); names=zf.namelist(); fr={nn:load(zf.read(nn))[1] for nn in names if nn.endswith('.wav')}
+    z=await pg.evaluate(f"async()=>{{const r=await {F}.exportStemsBytes(); window.__testZip=r.zip;return {{name:r.name,size:r.zip.length}}}}"); await pg.evaluate(f"()=>{{ {F}.lic.valid=false }}"); await pg.uncheck('#gdStem')
+    # Keep Playwright messages small even when exporting all raw takes.
+    zb=bytearray()
+    for start in range(0,z['size'],1024*1024):
+      zb.extend(base64.b64decode(await pg.evaluate("i=>window.__qa.b64(window.__testZip.subarray(i,i+1048576))",start)))
+    await pg.evaluate("delete window.__testZip")
+    zb=bytes(zb); open(OD+'/'+z['name'],'wb').write(zb); zf=zipfile.ZipFile(io.BytesIO(zb)); names=zf.namelist(); fr={nn:load(zf.read(nn))[1] for nn in names if nn.endswith('.wav')}
     R['stems']={'files':names,'frames':sorted(set(fr.values())),'pass':set(fr.values())=={EXP} and any('-backing-' in x for x in names) and any('vocal-comp-chain' in x for x in names) and any('vocal-comp-dry' in x for x in names) and sum('raw-' in x for x in names)==4 and any('-guide-' in x for x in names)}
     # ---- lyrics
-    await pg.fill('#lyrText',LYR); await pg.click('#lyrAuto')
+    await pg.click('[data-open="lyrics"]'); await pg.fill('#lyrText',LYR); await pg.click('#lyrAuto')
     ly=await pg.evaluate(f"()=>{{const s={F}.state.lyr, fr={P}.guideAn(); let st=[],v0=null; for(let i=0;i<fr.t.length;i++){{const v=fr.rms[i]>0.006&&fr.f0[i]>0; if(v&&v0==null) v0=fr.t[i]; if(!v&&v0!=null){{st.push(v0); v0=null;}}}} return {{text:s.text, times:s.times, words:s.words, ons:fr.on.concat(st)}}}}")
     L=LYR.split('\n'); timed=[i for i,l in enumerate(L) if l.strip() and not re.match(r'^\s*[\[(].*[\])]\s*$',l)]; ts=[ly['times'][str(i)] for i in timed]
     near=[min(abs(t-o) for o in ly['ons']) for t in ts]; wmono=all(all(b>a for a,b in zip(ly['words'][str(i)],ly['words'][str(i)][1:])) for i in timed)
@@ -120,19 +129,19 @@ async def main():
     R['persist']['pass']=all(R['persist'][k] for k in ['backing_file_restored','guide_restored','settings_equal','lyric_edits_equal','textarea_byte_identical']) and post['bk']['offsetMs']==300
     R['lyrics']['pass']=R['lyrics']['text_identical'] and R['lyrics']['monotonic'] and wmono and max(near)<=0.15 and R['persist']['lyric_edits_equal'] and R['persist']['textarea_byte_identical']
     await boot(pg); await pg.evaluate(f"()=>{F}.setSetting('chords','Am F C G')"); await pg.click('#play'); await pg.wait_for_timeout(4000)
-    await pg.screenshot(path=OD+'/pro-desktop-full.png',full_page=True); el=await pg.query_selector('section.backing'); await el.screenshot(path=OD+'/pro-backing-guide.png')
-    await (await pg.query_selector('section.chain')).screenshot(path=OD+'/pro-chain.png'); await (await pg.query_selector('section.lyrics')).screenshot(path=OD+'/pro-lyrics.png'); await pg.click('#play')
+    await pg.screenshot(path=OD+'/pro-desktop-full.png',full_page=True); await pg.click('[data-open="song"]'); el=await pg.query_selector('section.backing'); await el.screenshot(path=OD+'/pro-backing-guide.png')
+    await pg.click('[data-open="chain"]'); await (await pg.query_selector('section.chain')).screenshot(path=OD+'/pro-chain.png'); await pg.click('[data-open="lyrics"]'); await (await pg.query_selector('section.lyrics')).screenshot(path=OD+'/pro-lyrics.png'); await pg.click('#play')
     # ---- clear button
-    pg.once('dialog',lambda d: asyncio.ensure_future(d.accept())); await pg.click('#bkClear'); await pg.wait_for_timeout(300)
+    pg.once('dialog',lambda d: asyncio.ensure_future(d.accept())); await pg.click('[data-open="song"]'); await pg.click('#bkClear'); await pg.wait_for_timeout(300)
     R['clear']={'src':await pg.evaluate(f"()=>{F}.state.src"),'isBk':await pg.evaluate(f"()=>{P}.isBk()")}; await pg.reload(); await pg.wait_for_timeout(1200); R['clear']['after_reload']=await pg.evaluate(f"()=>{P}.isBk()"); R['clear']['pass']=R['clear']['src']=='band' and not R['clear']['isBk'] and not R['clear']['after_reload']
     R['errors']=errs; await ctx.close()
     # ---- mobile
     mob={}
     for dev in ['iPhone 13','Pixel 7']:
       d=p.devices[dev]; mc=await br.new_context(**{k:v for k,v in d.items() if k!='default_browser_type'}); mp=await mc.new_page(); me=[]; mp.on('pageerror',lambda e:me.append(str(e)))
-      await mp.goto(URL); await mp.tap('#tapBtn'); await mp.wait_for_function(f"{F}.ready()",timeout=90000); await mp.select_option('#src','backing'); await mp.set_input_files('#bkFile',FX+'/backing-92bpm-Am-pad300.wav'); await mp.wait_for_function(f"{P}.isBk()")
-      await mp.fill('#lyrText',LYR); ov=await mp.evaluate("()=>({scrollW:document.documentElement.scrollWidth,innerW:innerWidth})"); fn=OD+f"/pro-{dev.replace(' ','-')}.png"
-      await (await mp.query_selector('section.backing')).screenshot(path=fn); await mp.screenshot(path=fn.replace('.png','-full.png'),full_page=True)
+      await mp.goto(URL); await mp.tap('#tapBtn'); await mp.wait_for_function(f"{F}.ready()",timeout=90000); await mp.click('[data-open="song"]'); await mp.select_option('#src','backing'); await mp.set_input_files('#bkFile',FX+'/backing-92bpm-Am-pad300.wav'); await mp.wait_for_function(f"{P}.isBk()")
+      await mp.click('[data-open="lyrics"]'); await mp.fill('#lyrText',LYR); ov=await mp.evaluate("()=>({scrollW:document.documentElement.scrollWidth,innerW:innerWidth})"); fn=OD+f"/pro-{dev.replace(' ','-')}.png"
+      await mp.click('[data-open="song"]'); await (await mp.query_selector('section.backing')).screenshot(path=fn); await mp.screenshot(path=fn.replace('.png','-full.png'),full_page=True)
       mob[dev]={**ov,'errors':me,'pass':ov['scrollW']<=ov['innerW'] and not me}; await mc.close()
     R['mobile']=mob; R['mobile']['pass']=all(v['pass'] for v in mob.values() if isinstance(v,dict))
     await br.close()

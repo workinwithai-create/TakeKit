@@ -23,6 +23,7 @@ async def main():
     ok('free_play_full_song',st['p'] and 'unlock' not in st['s'].lower(),**st)
     # exact 8-bar export still 1001739 (free), full-song export gated when locked, exact when unlocked
     await setv(pg,'bars',8); r8=await pg.evaluate(f"async()=>({F}.exportWavBytes()).then(r=>r.frames)")
+    await pg.click('[data-open="export"]')
     await pg.evaluate(f"()=>{F}.setSetting('sections',{F}.defaultSections())"); await pg.evaluate(f"()=>{{{F}.LEMON.storeId=1;{F}.LEMON.productId=1;{F}.paintAll()}}"); await pg.click('#wav'); await pg.wait_for_timeout(400); gate=await pg.evaluate("()=>document.getElementById('expMsg').textContent"); await pg.evaluate(f"()=>{{{F}.LEMON.storeId=null;{F}.LEMON.productId=null;{F}.paintAll()}}")
     ok('export_8bar_92',r8==1001739,frames=r8); ok('export_full_gated_when_store_configured','unlock' in gate.lower(),msg=gate[:200])
     await pg.evaluate(f"()=>{{{F}.lic.valid=true}}"); await secs(pg,SONG); bars=await pg.evaluate(f"()=>{F}.state.bars")
@@ -35,6 +36,7 @@ async def main():
     x=np.concatenate([np.zeros(int(0.3*48000)),x]); FX=OD+'/fixture-band-72bars-92bpm-Am.wav'; o=wave.open(FX,'wb'); o.setnchannels(1); o.setsampwidth(2); o.setframerate(48000); o.writeframes((np.clip(x,-1,1)*32767).astype('<i2').tobytes()); o.close()
     mid=await pg.evaluate(f"()=>window.__qa.b64({F}.exportMidBytes().bytes)"); open(OD+'/fixture-band.mid','wb').write(base64.b64decode(mid))
     # ---- analysis of the audio fixture, with the user's own BPM set first (must not be overwritten)
+    await pg.click('[data-open="song"]')
     await setv(pg,'bpm',93); await pg.evaluate(f"()=>{F}.setSetting('sections',{F}.defaultSections())")
     await pg.set_input_files('#anFile',FX); await pg.wait_for_function("window.__an.sug && document.getElementById('anApply')",timeout=120000)
     sg=await pg.evaluate("()=>window.__an.sug")

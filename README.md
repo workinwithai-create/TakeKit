@@ -4,6 +4,12 @@
 
 Set BPM, key and chords. A real-sample band (piano, finger bass, strings, acoustic kit) loops while you press Record. Every full pass of the loop becomes a take: your mic as dry audio, your MIDI keyboard as notes. You can also import takes from your DAW. TakeKit scores each bar of each take for pitch, timing, level and dropouts, then picks the best take per bar. It doesn't jump takes every bar unless it's worth it. Every pick shows its reason, and you can click any cell to override and lock it.
 
+## Performance Room
+
+The Studio view shows scheduled instrument parts and the selected vocal waveform. Click to cue a bar. Each track has its own mute control. Use Song for a backing or guide, Inputs for devices, Lyrics for timing, Vocal FX for processing, Mix for balances and scoring, and Export for files. Session names label the current local session. Renaming does not create a copy. Export important recordings before switching devices, domains or browsers.
+
+The optional embedded studio uses same-origin frames and a per-song, per-track storage namespace. The standalone app never sends audio to a parent window. The demo uses the existing CC0 sample-based fixture described in qa/make_demo_takes.py.
+
 ## What it does
 - **Your song first:** BPM 60–180, key/mode, chords (one per bar), 4/8/16 bars, band style (Ballad 68, Pop 92, Groove 100, Sparse 80). All saved in your browser.
 - **Takes:**
@@ -23,7 +29,7 @@ Set BPM, key and chords. A real-sample band (piano, finger bass, strings, acoust
   - A/B compares A (best whole take) and B (the comp) at matched loudness. Solo any take, also matched.
 - **Live input:**
   - Input and output device selects (`setSinkId`, with a fallback note).
-  - Mic monitored live by default.
+  - Monitoring starts off in new sessions. Turn it on with headphones in Inputs.
   - Noise gate on by default: threshold, attack, hold, release.
   - Trim, meter, clip LED.
 - **MIDI:**
@@ -46,7 +52,7 @@ Set BPM, key and chords. A real-sample band (piano, finger bass, strings, acoust
 - **Launch (no Lemon Squeezy product configured yet):** everything is free, including full-song WAV, MIDI, stems ZIP and LRC exports ("Launch: full exports free until checkout opens"). Gating switches on by itself once `LEMON.storeId` + `LEMON.productId` are set.
 - **Free (once checkout is live):** play, record, score and comp the whole song; export any section, or any bar range up to 8 bars (WAV + MIDI); 6 takes per lane.
 - **TakeKit license: $24 once** (no subscription). Unlocks:
-  - 16-bar exports
+  - Full-song WAV and MIDI exports
   - the stems ZIP with every raw take
   - unlimited takes
 - **Why one-time:** everything runs in the browser, so there's no server, storage or AI cost per user to recover monthly. It's a focused tool you reach for at the end of a song, not every day. Producers on X push back hard on subscriptions for single-purpose plugins, and $24 sits under the "just buy it" threshold for a vocal utility.
@@ -57,14 +63,14 @@ Set BPM, key and chords. A real-sample band (piano, finger bass, strings, acoust
 - **Setup:** until `LEMON` in `app.js` has a checkout URL, store ID and product ID, the buy button reads "Checkout opening soon" and keys can't activate.
 
 ## Mobile onboarding
-1. Open https://takekit.vercel.app and tap **Tap to start audio**. Allow the mic if you want to sing takes.
+1. Open https://takekit.vercel.app and press Play, or try the four demo takes in a separate session. Enable mic or Record asks for microphone access. Connect MIDI in Inputs.
 2. **iPhone:** flip the silent switch off, or use headphones. iOS mutes web audio in silent mode.
 3. Use headphones while recording so the band doesn't bleed into your takes.
-4. Audio and recording stop when you switch tabs or lock the phone. A pass you're in the middle of is dropped; full passes stay.
+4. Audio and recording stop when you switch tabs or lock the phone. Completed passes stay. An interrupted take can keep the bars already sung. Stop explicitly before switching apps to avoid losing a short fragment.
 
 ## Run locally
 - Static site: `npm run build`, then serve `dist/`.
-- There's no auth, no database and no env vars.
+- The standalone site stores local data in IndexedDB and localStorage. It needs no server database.
 
 ## Tests
 - `python3 qa/s9.py <url> out.json` runs the Playwright acceptance suite (AUDIO-ENGINE-RULES §9 plus product checks).
